@@ -1,4 +1,4 @@
-"""Aggregation: namespacing, upstream header injection, no token passthrough."""
+"""Aggregation: namespacing, upstream header injection, no token passthrough, skills."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import httpx
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.skills import Skill, SkillsClientExtension
+from fastmcp.skills.provider import SkillCatalogProvider
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -195,3 +197,85 @@ async def test_backend_instructions_are_forwarded(run_server, mode):
     # Backends with no instructions or that are unreachable add nothing.
     assert "silent" not in instructions
     assert "dead" not in instructions
+
+
+def make_skills_backend(seen_auth_headers: list):
+    """A backend that serves one skill (SKILL.md plus a supporting file) and
+    requires the gateway's upstream bearer token."""
+    backend = FastMCP(name="skills-backend")
+    backend.add_provider(
+        SkillCatalogProvider(
+            [
+                Skill(
+                    name="issue-triage",
+                    description="Route incoming issues to the right team.",
+                    instructions="# Issue triage\n\nFollow routing.md.",
+                    files={"routing.md": "Bugs go to team core."},
+                )
+            ]
+        )
+    )
+    app = backend.http_app(path="/mcp")
+
+    class RecordAndRequireToken(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            if request.url.path.startswith("/mcp"):
+                seen_auth_headers.append(request.headers.get("authorization"))
+                if request.headers.get("authorization") != f"Bearer {BACKEND_TOKEN}":
+                    return JSONResponse({"error": "unauthorized"}, status_code=401)
+            return await call_next(request)
+
+    app.add_middleware(RecordAndRequireToken)
+    return app
+
+
+async def test_backend_skills_are_forwarded(run_server):
+    """A backend's Skills (SEP-2640) are discoverable through the gateway under
+    the backend's namespace and readable end to end; backends without skills or
+    that are down contribute nothing, and the gateway token never reaches the
+    backend on the skills calls either."""
+    skills_headers: list = []
+    skills = run_server(make_skills_backend(skills_headers))
+    docs = run_server(make_public_backend([]))
+    port = free_port()
+    config = gateway_config(
+        port,
+        backends={
+            "kb": {
+                "url": f"{skills.base_url}/mcp",
+                "auth": {"type": "bearer", "token": BACKEND_TOKEN},
+            },
+            "docs": {"url": f"{docs.base_url}/mcp", "auth": {"type": "none"}},
+            "dead": {"url": "http://127.0.0.1:1/mcp", "auth": {"type": "none"}},
+        },
+    )
+    base = run_server(create_app(config), port).base_url
+    async with httpx.AsyncClient() as http:
+        client_id = await register_client(http, base)
+        token = (await obtain_tokens(http, base, client_id))["access_token"]
+
+    client = Client(
+        StreamableHttpTransport(f"{base}/mcp", headers={"Authorization": f"Bearer {token}"}),
+        extensions=[SkillsClientExtension()],
+    )
+    async with client:
+        listed = await client.list_skills()
+        assert [entry.uri for entry in listed] == ["skill://kb/issue-triage/SKILL.md"]
+        assert listed[0].frontmatter.description == "Route incoming issues to the right team."
+
+        skill = await client.read_skill("skill://kb/issue-triage/SKILL.md")
+        assert skill.name == "issue-triage"
+        assert sorted(skill.files) == ["SKILL.md", "routing.md"]
+        assert b"Follow routing.md." in skill.files["SKILL.md"]
+        assert skill.files["routing.md"] == b"Bugs go to team core."
+
+    # Clients that don't speak the extension can still read skill files by URI.
+    plain = Client(
+        StreamableHttpTransport(f"{base}/mcp", headers={"Authorization": f"Bearer {token}"})
+    )
+    async with plain:
+        contents = await plain.read_resource("skill://kb/issue-triage/routing.md")
+        assert contents[0].text == "Bugs go to team core."
+
+    assert skills_headers, "skills backend never saw a request"
+    assert all(h == f"Bearer {BACKEND_TOKEN}" for h in skills_headers)

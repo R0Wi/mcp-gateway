@@ -1,8 +1,8 @@
 """The aggregating FastMCP server.
 
 Each enabled backend is mounted as a live proxy under its configured name, so
-its tools/resources/prompts appear namespaced (e.g. tool ``create_issue`` of
-backend ``github`` becomes ``github_create_issue``). Requests are forwarded to
+its tools/resources/prompts and Skills appear namespaced (e.g. tool ``create_issue``
+of backend ``github`` becomes ``github_create_issue``). Requests are forwarded to
 the backend in real time with the gateway's own upstream credentials; a
 backend that is down or not yet connected only removes its own tools from the
 listing instead of breaking the whole gateway.
@@ -226,7 +226,17 @@ def build_gateway(
             logger.info("Backend %s is disabled; skipping", name)
             continue
         _require_no_header_forwarding(name, clients[name])
-        proxy = create_proxy(clients[name], name=f"proxy-{name}", mask_error_details=True)
+        # skills=True forwards the backend's Skills discovery (SEP-2640
+        # ``skills/list`` / ``skills/get``) and makes the gateway advertise the
+        # extension. The skill files themselves are ordinary resources and are
+        # proxied either way; entries are rewritten under the namespace, e.g.
+        # ``skill://<name>/<skill>/SKILL.md``. Backends without skills, or that
+        # only speak the handshake era, contribute none. Keep the proxy mounted
+        # (not ``add_provider(..., namespace=...)``): a namespaced ProxyProvider
+        # silently drops skills discovery.
+        proxy = create_proxy(
+            clients[name], name=f"proxy-{name}", mask_error_details=True, skills=True
+        )
         mcp.mount(proxy, namespace=name)
         mounted[name] = clients[name]
         logger.info(
