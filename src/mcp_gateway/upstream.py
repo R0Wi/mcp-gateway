@@ -34,6 +34,7 @@ import httpx2
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.client.transports.base import TransportOptions
+from fastmcp.skills import SkillsClientExtension
 from mcp import ClientSession
 from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.shared.auth import (
@@ -407,7 +408,10 @@ class BackendManager:
             # while a connection test runs (see diagnostics.trace_http).
             httpx_client_factory=diagnostics.traced_http_client_factory,
         )
-        return Client(transport)
+        # Declare Skills support so the proxy's forwarded skills/list and
+        # skills/get also reach backends that only answer clients advertising
+        # the extension (see gateway.build_gateway, which enables forwarding).
+        return Client(transport, extensions=[SkillsClientExtension()])
 
     def _build_oauth_provider(self, name: str, backend: BackendConfig) -> OAuthClientProvider:
         if name in self._oauth_providers:

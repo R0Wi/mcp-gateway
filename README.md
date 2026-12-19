@@ -73,6 +73,14 @@ building from source is only needed if you want to change the code.
   own) and the handshake-era versions up to `2025-11-25` (`initialize` + session).
   Backends are negotiated independently the same way, so modern clients reach
   handshake-only backends and vice versa
+- **Skills** (the MCP Skills extension, SEP-2640) from backends that offer them are
+  forwarded: the gateway advertises the extension and answers `skills/list` /
+  `skills/get` with every backend's skills under its namespace, e.g.
+  `skill://github/issue-triage/SKILL.md`. Skill files are plain resources, so clients
+  without Skills support can still read them by URI. Discovery needs the `2026-07-28`
+  protocol on both legs (handshake-only backends contribute no skills), skills with a
+  `"dynamic"` file list are skipped, and unlike tool lists the result is not cached:
+  each `skills/list` asks every backend, and an unreachable one is skipped
 - Built-in `gateway_status` tool
 
 ## Quick start
